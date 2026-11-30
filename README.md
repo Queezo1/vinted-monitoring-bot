@@ -1,92 +1,54 @@
-# Vinted-Bot (privat)
+# Vinted Monitoring Bot
 
-Privater Discord-Bot, der Vinted-Filter überwacht und neue Artikel postet. Den Plan mit Recherche,
-Architektur und Meilensteinen findest du in [PLAN.md](PLAN.md).
+A Discord bot that watches saved Vinted search filters and posts every new listing to its own Discord channel, with photos, price, size, condition and a link. Built for personal use with Python and Claude Code.
 
-**Stand: M6.** Filter werden per Slash-Command in Discord verwaltet. Jeder Filter bekommt einen eigenen Kanal in der Kategorie „Vinted“. Posts zeigen bis zu 3 Fotos, eine Kurzbeschreibung, die Verkäufer-Flagge und die Bewertung.
+**In numbers:** 5 filters, 11,000+ listings posted, 154 automated tests.
 
-## Slash-Commands (nur für dich sichtbar)
+## What it does
 
-| Befehl | Wirkung |
-|---|---|
-| `/filter add link:<Vinted-Link> [name] [laender:at,de] [intervall:60] [kanal]` | Filter anlegen. Ohne `kanal` legt der Bot einen eigenen Kanal an. |
-| `/filter list` | Alle Filter mit Status, Ländern und letzter Abfrage |
-| `/filter pause` / `/filter resume` | Filter anhalten bzw. fortsetzen |
-| `/filter laender filter:<…> kuerzel:at,de` | Länderfilter ändern (leer = alle Länder) |
-| `/filter intervall filter:<…> sekunden:120` | Abfrageintervall ändern (30–3600 s) |
-| `/filter remove filter:<…> [kanal_loeschen]` | Filter löschen, optional samt Kanal |
+- **Filters from a link.** Paste a Vinted search URL into `/filter add`; the bot maps it to the catalogue API and gives the filter its own channel.
+- **Only new listings.** Each listing is posted once: SQLite keeps the IDs already seen, so restarts and overlapping filters never cause duplicates. After the PC was off, missed listings are posted on start (up to 10 per filter).
+- **Rich posts.** The listing goes out immediately; up to three photos, the description, the seller's country and rating are loaded afterwards and the message is updated in place.
+- **Country filter.** Vinted's catalogue is international and its own country parameter has no effect, so the bot looks up each new seller once (cached for 30 days) and filters by country itself.
+- **Managed from Discord.** Slash commands to add, pause, resume, re-time and remove filters; `/status` gives an overview of the bot, its filters, whether Vinted is reachable and the current load. Only the owner can use them.
 
-Beim Parameter `filter` schlägt Discord deine Filter automatisch vor. Bei einem neuen Filter merkt sich der Bot beim ersten Abruf nur den aktuellen Stand. Gepostet wird erst ab dem nächsten neuen Artikel.
+## Responsible by design
 
-## Autostart beim Windows-Login (M6)
+Vinted is polled slowly and openly, by choice:
 
-Der Bot läuft, solange dein PC an ist. Er startet unsichtbar bei der Anmeldung und endet beim Herunterfahren. Nach dem Einschalten postet er verpasste Artikel nach, bis zu 10 pro Filter.
+- an honest user agent that says what the bot is,
+- one global rate limiter for all filters, at most 20 requests per minute by default (never faster than one every 2 s),
+- automatic back-off on HTTP 429/403 (spacing × 1.5, up to 10 s), recovering after 30 quiet minutes,
+- no proxies, no fingerprint spoofing, no circumvention of any protection.
 
-| Zweck | Befehl (PowerShell im Projektordner) |
-|---|---|
-| Autostart einrichten und gleich starten | `powershell -ExecutionPolicy Bypass -File scripts\windows\install_autostart.ps1 -StartNow` |
-| Bot manuell starten | `powershell -ExecutionPolicy Bypass -File scripts\windows\start_bot.ps1` |
-| Bot beenden | `powershell -ExecutionPolicy Bypass -File scripts\windows\stop_bot.ps1` |
-| Autostart entfernen | `powershell -ExecutionPolicy Bypass -File scripts\windows\uninstall_autostart.ps1` |
-| Log ansehen | `Get-Content logs\bot.log -Tail 30 -Wait -Encoding utf8` |
+## How it is built
 
-Der Bot läuft immer nur einmal. Ein zweiter Start beendet sich sofort, die Sperrdatei ist `data\bot.lock`. Ist das Netzwerk direkt nach dem Login noch nicht bereit, versucht er es nach 30 s erneut, bei weiteren Fehlschlägen mit steigenden Pausen bis 5 min. Mit `/status` in Discord siehst du jederzeit, ob er läuft.
-
-## Tempo: wie schnell sehe ich neue Artikel?
-
-- **Takt:** Standard sind höchstens 20 Anfragen/min (`GLOBAL_MIN_SPACING_S=3`), im Turbo bis 30/min (`=2`, das Minimum), verteilt auf alle Filter. Pro Filter sind 5–3600 s einstellbar. Das Intervall wirkt als Gewicht: Unwichtige Filter auf 120–600 s stellen, dann werden die wichtigen schneller. Gemessen am 21.10.2026 mit 2 Top-Filtern auf 5 s: ~5,7 s. `/status` zeigt die aktuellen Werte.
-- **Kauf-Button:** „🛒 Jetzt kaufen“ öffnet die Artikelseite, dort ist „Kaufen“ ein Klick. Einen Direktlink in den Checkout gibt es bei Vinted nicht (der Kaufvorgang wird erst durch den Klick im eingeloggten Browser angelegt). Tipp: Im Discord-Dialog „vinted.at vertrauen“ anhaken.
-- **Sofort posten:** Neue Artikel gehen direkt nach dem Abruf raus. Fotos 2–3, Beschreibung und bei Filtern ohne Länderfilter auch Flagge und Bewertung werden danach nachgeladen, und die Nachricht wird ergänzt.
-- **Länderfilter kosten Zeit:** Für jeden noch unbekannten Verkäufer ist vor dem Posten eine Abfrage nötig. Bekannte Verkäufer liegen 30 Tage im Cache.
-- **Selbstschutz:** Nach 429/403 bremst der Bot selbst ab (Abstand × 1,5, bis 10 s) und wird nach 30 ruhigen Minuten wieder schneller. Schneller als 20 Anfragen/min ist bewusst nicht einstellbar (Minimum 2 s ≈ 30/min).
-- **Grenzen:** Vinted prüft neue Inserate teils, bevor sie in der Suche erscheinen. Diese Verzögerung kann kein Bot umgehen. Kommerzielle Bots, die mit vielen IPs (Proxys) im Sekundentakt abfragen, sind ggf. schneller. Das schließen die Leitplanken dieses Projekts bewusst aus.
-
-## Sicherheit
-
-- **`.env` schützen:** Sie enthält dein Bot-Token. Auf `D:\` erbt sie die Rechte des Laufwerks und ist für alle lokalen Benutzer lesbar. Einmalig ausführen (PowerShell im Projektordner):
-  `icacls .env /inheritance:r /grant:r "${env:USERNAME}:(R,W)"`
-- **Token geleakt?** Im Developer Portal unter *Bot → Reset Token* ein neues Token erzeugen, in die `.env` eintragen und den Bot neu starten.
-- **Was der Bot absichert:** Er pingt niemanden (`AllowedMentions.none`). Texte von Verkäufern werden entschärft, sodass getarnte Links nicht klickbar sind. Artikel-Links sind nur auf `vinted.at`/`vinted.de` erlaubt. Antworten von Vinted sind auf 8 MB begrenzt. Nur `OWNER_ID` darf Commands nutzen, auch die Autovervollständigung.
-- **Prüfen:** `pip-audit -r requirements.txt` sucht nach bekannten Lücken in den Abhängigkeiten (Stand 15.10.2026: keine).
-
-## Einrichtung (Windows, PowerShell)
-
-```powershell
-py -3.14 -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements-dev.txt
-pip install -e . --no-deps
-copy .env.example .env   # danach .env ausfüllen
+```
+src/vinted_bot/
+  vinted/       HTTP client (httpx), session bootstrap, URL → API mapping, rate limiter, item page parser
+  core/         pollers, dispatcher, dedupe, request budget per filter priority, seller lookup and cache, enrichment
+  storage/      SQLite schema and repository (aiosqlite)
+  discord_bot/  bot, slash commands, embeds, channel management, status
 ```
 
-## Discord vorbereiten (einmalig, siehe PLAN.md Abschnitt 9)
+Everything runs in one asyncio event loop. The rate limiter is the single gate to Vinted: pollers, seller lookups and enrichment requests all queue behind it, and the request budget is shared out by filter priority, so important filters stay fast when many are active.
 
-1. <https://discord.com/developers/applications> → *New Application* → Reiter **Bot** → *Reset Token*. Token in `.env` als `DISCORD_TOKEN` eintragen. *Public Bot* ausschalten.
-2. Einladen: `https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot+applications.commands&permissions=85008`
-3. Discord-Entwicklermodus an (Einstellungen → Erweitert), dann per Rechtsklick „ID kopieren“ und in die `.env` eintragen: Server → `GUILD_ID`, dein Name → `OWNER_ID`.
-4. Filter danach per `/filter add` anlegen. Die `SEED_*`-Werte in der `.env` werden nur bei der Ersteinrichtung genutzt, also solange noch kein Filter existiert.
+Before writing any code I researched the current state of the API: Vinted had moved its catalogue endpoint weeks earlier, which broke most bots on GitHub. A short live probe (a handful of requests) confirmed the new endpoint, the session handshake and which fields the search response still contains. The design follows from that, e.g. photos and seller details need extra requests, so they are loaded after the post instead of delaying it.
 
-## Befehle
+## Quality
 
-| Zweck | Befehl |
-|---|---|
-| Bot starten | `python -m vinted_bot` (Beenden mit Strg+C) |
-| Tests | `pytest` |
-| Formatieren (2 Leerzeichen) | `ruff format .` |
-| Linter | `ruff check .` |
-| Link-Mapping prüfen (ohne Netzwerk) | `python -m scripts.probe "<Filter-Link>" --dry-run` |
+- 154 tests with pytest, pytest-asyncio and respx (mocked HTTP): URL parsing, API client, dedupe, rate limiter, budget, poller, enrichment, embeds, commands, storage and migrations.
+- Ruff for linting and formatting; `pip-audit` against known vulnerabilities in the pinned dependencies.
+- Secrets only in `.env` (never committed); the bot never pings anyone, defuses links in seller texts and only accepts Vinted item links.
 
-Logs landen in der Konsole und in `logs/bot.log`, die Datenbank liegt in `data/bot.db`.
+## Tech
 
-## M2-Abnahme (manuell)
+Python 3.14 · asyncio · discord.py · httpx · aiosqlite / SQLite · pytest · Ruff
 
-1. Bot starten. Im Log erscheinen „Start-Filter … angelegt“ und „Baseline mit N Artikeln gesetzt“. Im Kanal wird **nichts** gepostet.
-2. Etwa 30 Minuten laufen lassen. Neue passende Artikel erscheinen im Kanal, mit Flagge, Marke, Größe, Zustand, Bewertung und Preis.
-3. Mit Strg+C beenden und neu starten. Es entstehen **keine Doppelposts**.
-4. Mit Länderfilter: Flaggen anderer Länder dürfen nicht auftauchen. Ausnahme ist ❔ für „Land unbekannt“, solche Artikel werden absichtlich trotzdem gepostet.
+## Running it
 
-## Live-Proben (nur bei Bedarf, einmalig und manuell)
+Setup and operation are documented in German in [docs/SETUP.de.md](docs/SETUP.de.md) (Windows, autostart at login, Discord app setup). The research and design notes are in [PLAN.md](PLAN.md).
 
-- `python -m scripts.probe "<Link>"` testet Session, Katalog und Feld-Inventar und speichert eine anonymisierte Fixture.
-- `python -m scripts.probe_extra "<Link>"` testet Länder-IDs, den Verkäufer-Endpunkt und die Artikelseite.
-- Bei einem Fehlschlag **nicht wiederholt starten**, sondern die Ausgabe weitergeben.
+---
+
+More about the project: [paulpignitter.com/work/vinted-monitor](https://paulpignitter.com/work/vinted-monitor)
